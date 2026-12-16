@@ -11,6 +11,8 @@
     <PackageVersion Include="Microsoft.PowerShell.SDK" Version="7.6.10" />
     <!-- Same version the PowerShell SDK brings; used directly to write owner, DACL and SACL (PLAN §2 #4). -->
     <PackageVersion Include="System.DirectoryServices" Version="10.0.15" />
+    <!-- Transitive (Microsoft.PowerShell.SDK). Pinned to the patched version: 10.0.0-10.0.15 are affected by CVE-2026-133287 (GHSA-8965-ccpx-x224), and NuGet audit fails the build with warnings as errors. -->
+    <PackageVersion Include="System.Net.Http.WinHttpHandler" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup Label="Tests">
     <!-- xunit.v3 runs on Microsoft.Testing.Platform (global.json "test.runner"); no VSTest packages needed. -->
