@@ -55,6 +55,9 @@ builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Pki.ICaAdministration>(_ =
 builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Gpo.IGpoFiles>(_ => new GpoFiles(TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds))));
 builder.Services.AddSingleton<EditEngine>();
 
+// Fork extension: the guard decorates the write paths (Tier-0 protection, write scope). Configured only in the JSON files, never by ADMCP__ variables.
+var guard = ActiveDirectoryMCP.Server.Guard.GuardSetup.AddGuard(builder.Services, options, ActiveDirectoryMCP.Server.Guard.GuardSetup.LoadOptions(AppContext.BaseDirectory));
+
 // Output schemas list nullable members (nextCursor, note, ...) as required with type [T, null]; write the nulls so results validate.
 var toolJson = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions) { DefaultIgnoreCondition = JsonIgnoreCondition.Never };
 
@@ -68,6 +71,7 @@ var mcp = builder.Services
             + "List results are paged: pass nextCursor back as cursor. Use the domain parameter for other domains or trusted forests."
             + (options.Mode == ServerMode.ReadWrite
                 ? " Edit tools are enabled: each takes dryRun=true to preview; every applied change returns a changeId and can be undone with ad_rollback_change."
+                    + (guard is { Active: true } ? " A guard refuses changes to Tier-0 objects" + (guard.HasScope ? " and outside the configured write scope" : string.Empty) + "; a refusal is final, do not look for a way around it." : string.Empty)
                 : " The server runs read-only; edit tools are not available.");
     })
     .WithStdioServerTransport()
