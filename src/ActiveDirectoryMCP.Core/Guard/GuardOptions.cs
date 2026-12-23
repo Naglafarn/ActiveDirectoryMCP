@@ -33,6 +33,6 @@ public sealed class GuardOptions
     /// <summary>Allow writes in the configuration and schema partitions (certificate templates, sites, subnets).</summary>
     public bool AllowConfigurationPartitionWrites { get; set; }
 
-    /// <summary>DNS zones (exact names, or a trailing <c>*</c> as a prefix wildcard) that are never changed. Zone removal is always refused while the guard is on.</summary>
+    /// <summary>DNS zones (exact names, or a trailing <c>*</c> as a prefix wildcard) that are never changed. The zone of an Active Directory domain is never removed, whatever this list says.</summary>
     public List<string> ProtectedDnsZones { get; set; } = ["_msdcs.*"];
 }

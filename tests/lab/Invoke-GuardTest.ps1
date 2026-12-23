@@ -9,7 +9,7 @@
       link it to the work OU and set a registry value in it;
     - refused: writes to Administrator, krbtgt, Domain Admins and the domain root, creating or moving objects outside the scope, linking
       to the domain root, renaming the Default Domain Policy, ACL writes on Tier-0 objects, records in a protected DNS zone
-      (zone removal is covered by the unit tests only: a failing guard would remove a real zone);
+      (removing a domain zone is covered by the unit tests only: a failing guard would remove a real zone);
     - a dry run of a refused write still succeeds (known limitation, docs/fork-guard.md).
     Every refusal must carry the guard's marker text, so an AD permission error does not count as a pass. If a write that should have been
     refused goes through, the test rolls it back at once and reports FAIL. At the end every allowed change is rolled back.

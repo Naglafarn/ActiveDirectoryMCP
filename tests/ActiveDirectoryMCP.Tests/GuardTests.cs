@@ -128,7 +128,10 @@ public class GuardPolicyTests
     public void Dns_zone_rules()
     {
         Assert.NotNull(Policy().CheckDnsZone("_msdcs.corp.example", false, "Add-DnsServerResourceRecord"));
-        Assert.NotNull(Policy().CheckDnsZone("lab.example", true, "Remove-DnsServerZone"));
+        Assert.Null(Policy().CheckDnsZone("lab.example", true, "Remove-DnsServerZone"));
+        Assert.NotNull(Policy().CheckDnsZone("corp.example", true, "Remove-DnsServerZone", isDomainZone: true));
+        Assert.NotNull(Policy().CheckDnsZone("_msdcs.corp.example", true, "Remove-DnsServerZone"));
+        Assert.NotNull(Policy().CheckDnsZone(null, true, "Remove-DnsServerZone"));
         Assert.Null(Policy().CheckDnsZone("corp.example", false, "Add-DnsServerResourceRecord"));
     }
 
@@ -182,6 +185,27 @@ public class GuardedExecutorTests
         var ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(unmarked, TestContext.Current.CancellationToken));
         Assert.Contains(GuardDenied.Marker, ex.Message);
         Assert.DoesNotContain(unmarked, inner.Commands);
+    }
+
+    [Fact]
+    public async Task Zone_removal_is_refused_for_a_domain_zone_and_allowed_for_another_zone()
+    {
+        var (guarded, inner) = Create();
+        inner.Handler = c => c.Name switch
+        {
+            AdCmdlets.GetADRootDSE => [new AdRecord { ["configurationNamingContext"] = $"CN=Configuration,{Domain}" }],
+            AdCmdlets.GetADObject when (c.GetParameter("LDAPFilter") as string)?.Contains("dnsRoot=corp.example)") == true
+                => [new AdRecord { ["distinguishedName"] = $"CN=CORP,CN=Partitions,CN=Configuration,{Domain}" }],
+            _ => [],
+        };
+        var domainZone = AdCommand.Create(AdCmdlets.RemoveDnsServerZone).With("Name", "corp.example").With("ComputerName", "dc1").Switch("Force").Writes();
+        var ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(domainZone, TestContext.Current.CancellationToken));
+        Assert.Contains(GuardDenied.Marker, ex.Message);
+        Assert.DoesNotContain(domainZone, inner.Commands);
+
+        var testZone = AdCommand.Create(AdCmdlets.RemoveDnsServerZone).With("Name", "e2e.test").With("ComputerName", "dc1").Switch("Force").Writes();
+        await guarded.InvokeAsync(testZone, TestContext.Current.CancellationToken);
+        Assert.Contains(testZone, inner.Commands);
     }
 
     [Fact]

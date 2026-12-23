@@ -28,6 +28,10 @@ domain controller or privileged group; the Domain Controllers OU; AdminSDHolder;
 Default Domain Policy and Default Domain Controllers Policy; and every GPO linked to the domain root, the Domain Controllers OU or a site.
 A change to a Group Policy container object is judged as a change to its GPO.
 
+DNS: records in zones listed in `ProtectedDnsZones` (default `_msdcs.*`) are not changed, and the zone of an Active Directory domain (a
+crossRef `dnsRoot` in the forest) is never removed. Other zones, such as lab or reverse zones, can be removed, so that the rollback of a
+zone the server created works.
+
 ## Configuration
 
 Only in `appsettings.json` next to the exe or in `%APPDATA%\ActiveDirectoryMCP\config.json`. `ADMCP__*` environment variables and tool
@@ -71,4 +75,4 @@ refused but went through is rolled back at once and reported as FAIL.
 .\tests\lab\Invoke-GuardTest.ps1 -ServerExe C:\ADMCP\server\ActiveDirectoryMCP.exe -LabDomain corp.example -OuName Lab
 ```
 
-Zone removal is covered by the unit tests only, because a failing guard would remove a real zone.
+Removing a domain zone is covered by the unit tests only, because a failing guard would remove a real zone.

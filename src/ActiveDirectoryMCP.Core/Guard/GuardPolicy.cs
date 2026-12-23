@@ -184,23 +184,38 @@ public sealed class GuardPolicy
     public GuardDenial? CheckCa(string action) =>
         Active && _options.ProtectCa ? new GuardDenial($"{action} refused by the guard: changes to certification authorities are blocked (Guard:ProtectCa).") : null;
 
-    public GuardDenial? CheckDnsZone(string? zone, bool removesZone, string action)
+    /// <summary>
+    /// Checks a DNS write in <paramref name="zone"/>. Records in protected zones are refused. A zone is removed only when it is neither protected
+    /// nor the zone of an Active Directory domain (<paramref name="isDomainZone"/>, read by the caller from the forest's crossRefs), so a test or
+    /// lab zone, and the rollback of a zone the server created, can be removed.
+    /// </summary>
+    public GuardDenial? CheckDnsZone(string? zone, bool removesZone, string action, bool isDomainZone = false)
     {
         if (!Active)
         {
             return null;
         }
 
-        if (removesZone)
-        {
-            return new GuardDenial($"{action} refused by the guard: removing DNS zones is blocked while the guard is on.");
-        }
-
         if (zone is null)
         {
-            return null;
+            return removesZone ? new GuardDenial($"{action} refused by the guard: the zone to remove is unknown.") : null;
         }
 
+        if (IsProtectedZone(zone))
+        {
+            return new GuardDenial($"{action} refused by the guard: DNS zone {zone} is protected.");
+        }
+
+        if (removesZone && isDomainZone)
+        {
+            return new GuardDenial($"{action} refused by the guard: {zone} is the DNS zone of an Active Directory domain.");
+        }
+
+        return null;
+    }
+
+    private bool IsProtectedZone(string zone)
+    {
         foreach (var pattern in _options.ProtectedDnsZones)
         {
             var match = pattern.EndsWith('*')
@@ -208,11 +223,11 @@ public sealed class GuardPolicy
                 : string.Equals(zone.TrimEnd('.'), pattern.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
             if (match)
             {
-                return new GuardDenial($"{action} refused by the guard: DNS zone {zone} is protected.");
+                return true;
             }
         }
 
-        return null;
+        return false;
     }
 
     /// <summary>Why <paramref name="target"/> is Tier-0, or null.</summary>

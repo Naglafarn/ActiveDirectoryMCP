@@ -86,6 +86,23 @@ public sealed class GuardInspector
         return links;
     }
 
+    /// <summary>
+    /// True when <paramref name="zone"/> is the DNS name of a domain of the forest (a crossRef with that dnsRoot). When the configuration
+    /// partition cannot be read, the zone counts as a domain zone, so the guard refuses rather than guesses.
+    /// </summary>
+    public async Task<bool> IsDomainZoneAsync(string zone, string? server, CancellationToken ct)
+    {
+        var configuration = await ConfigurationNcAsync(server, ct).ConfigureAwait(false);
+        if (configuration is null)
+        {
+            return true;
+        }
+
+        var filter = $"(&(objectClass=crossRef)(dnsRoot={LdapFilter.Escape(zone.TrimEnd('.'))}))";
+        var search = AdCommand.Create(AdCmdlets.GetADObject).With("LDAPFilter", filter).With("Server", server).With("SearchBase", "CN=Partitions," + configuration);
+        return (await _inner.InvokeAsync(search, ct).ConfigureAwait(false)).Count > 0;
+    }
+
     /// <summary>The GPO a GPO backup belongs to, from bkupInfo.xml in &lt;path&gt;\{backupId}.</summary>
     public static Guid? GpoOfBackup(string? path, object? backupId)
     {

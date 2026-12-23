@@ -77,7 +77,11 @@ public sealed class GuardedAdCommandExecutor : IAdCommandExecutor
             case AdCmdlets.AddDnsServerPrimaryZone:
                 return _policy.CheckDnsZone(c.GetParameter("Name") as string, removesZone: false, action);
             case AdCmdlets.RemoveDnsServerZone:
-                return _policy.CheckDnsZone(c.GetParameter("Name") as string, removesZone: true, action);
+                {
+                    var zone = c.GetParameter("Name") as string;
+                    var isDomainZone = zone is not null && await _inspector.IsDomainZoneAsync(zone, c.GetParameter("ComputerName") as string ?? server, ct).ConfigureAwait(false);
+                    return _policy.CheckDnsZone(zone, removesZone: true, action, isDomainZone);
+                }
             case AdCmdlets.AddDnsServerResourceRecord:
             case AdCmdlets.RemoveDnsServerResourceRecord:
                 return _policy.CheckDnsZone(c.GetParameter("ZoneName") as string, removesZone: false, action);
