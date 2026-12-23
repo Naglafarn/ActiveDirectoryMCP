@@ -22,12 +22,16 @@ public sealed class GuardedSecurityDescriptorAccess(ISecurityDescriptorAccess in
             GuardDenial? denial;
             if (GuardPolicy.GpoOf(target.DistinguishedName) is { } gpo)
             {
-                var links = await inspector.GpoLinksAsync(gpo, GuardPolicy.DomainOf(target.DistinguishedName), server, cancellationToken).ConfigureAwait(false);
-                denial = policy.CheckGpo(gpo, links, action);
+                denial = policy.CheckGpo(gpo, [], action)
+                    ?? policy.CheckGpo(gpo, await inspector.GpoLinksAsync(gpo, GuardPolicy.DomainOf(target.DistinguishedName), server, cancellationToken).ConfigureAwait(false), action);
             }
             else
             {
-                denial = policy.CheckObject(target, action);
+                // An ACL change on an ancestor is inherited by a protected object below it.
+                denial = policy.CheckObject(target, action)
+                    ?? (policy.Options.ProtectTier0 && policy.ProtectedBelowReason(target.DistinguishedName) is { } below
+                        ? new GuardDenial($"{action} refused by the guard: {target.DistinguishedName} {below}.")
+                        : null);
             }
 
             if (denial is not null)
@@ -71,16 +75,27 @@ public sealed class GuardedGpoFiles(IGpoFiles inner, GuardPolicy policy, GuardIn
             return;
         }
 
-        var links = await inspector.GpoLinksAsync(gpo, domainDn, server, ct).ConfigureAwait(false);
-        if (policy.CheckGpo(gpo, links, "GPO settings write") is { } denial)
+        const string action = "GPO settings write";
+        var denial = policy.CheckGpo(gpo, [], action)
+            ?? policy.CheckGpo(gpo, await inspector.GpoLinksAsync(gpo, domainDn, server, ct).ConfigureAwait(false), action);
+        if (denial is not null)
         {
             throw GuardDenied.Create("SYSVOL", denial.Reason);
         }
     }
 
     /// <summary>corp.example -> DC=corp,DC=example</summary>
-    internal static string DomainDn(string dnsName) =>
-        string.Join(",", dnsName.TrimEnd('.').Split('.', StringSplitOptions.RemoveEmptyEntries).Select(p => "DC=" + p));
+    internal static string DomainDn(string dnsName)
+    {
+        if (string.IsNullOrWhiteSpace(dnsName))
+        {
+            throw GuardDenied.Create("SYSVOL", "GPO settings write refused by the guard: the domain is unknown.");
+        }
+
+        return dnsName.Contains('=')
+            ? dnsName.Trim()
+            : string.Join(",", dnsName.Trim().TrimEnd('.').Split('.', StringSplitOptions.RemoveEmptyEntries).Select(p => "DC=" + p));
+    }
 }
 
 /// <summary>CA reads pass; every CA change is refused while Guard:ProtectCa is on (fork extension).</summary>

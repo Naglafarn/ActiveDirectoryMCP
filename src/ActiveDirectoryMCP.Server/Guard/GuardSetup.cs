@@ -13,24 +13,25 @@ namespace ActiveDirectoryMCP.Server.Guard;
 public static class GuardSetup
 {
     /// <summary>
-    /// Reads <see cref="GuardOptions"/> from the configuration files only: appsettings.json in <paramref name="contentRoot"/> and
-    /// %APPDATA%\ActiveDirectoryMCP\config.json. ADMCP__* environment variables are deliberately ignored, so an MCP client
-    /// configuration cannot turn the guard off.
+    /// Reads <see cref="GuardOptions"/> from the configuration files only: %APPDATA%\ActiveDirectoryMCP\config.json when it has a Guard section,
+    /// otherwise appsettings.json in <paramref name="contentRoot"/>. The section is taken whole from one file: layered JSON files would merge lists
+    /// such as WriteScope by index, so a shorter list in config.json would keep entries of appsettings.json. ADMCP__* environment variables are
+    /// deliberately ignored, so an MCP client configuration cannot turn the guard off.
     /// </summary>
     public static GuardOptions LoadOptions(string contentRoot)
     {
-        var configuration = new ConfigurationBuilder()
-            .AddJsonFile(Path.Combine(contentRoot, "appsettings.json"), optional: true, reloadOnChange: false)
-            .AddJsonFile(
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ActiveDirectoryMCP", "config.json"),
-                optional: true,
-                reloadOnChange: false)
-            .Build();
-        return configuration.GetSection(GuardOptions.SectionName).Get<GuardOptions>() ?? new GuardOptions();
+        var userFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ActiveDirectoryMCP", "config.json");
+        return Read(userFile) ?? Read(Path.Combine(contentRoot, "appsettings.json")) ?? new GuardOptions();
+
+        static GuardOptions? Read(string file)
+        {
+            var section = new ConfigurationBuilder().AddJsonFile(file, optional: true, reloadOnChange: false).Build().GetSection(GuardOptions.SectionName);
+            return section.Exists() ? section.Get<GuardOptions>() ?? new GuardOptions() : null;
+        }
     }
 
     /// <summary>Decorates the registered writers when the server runs in ReadWrite mode and the guard is enabled.</summary>
-    public static GuardPolicy? AddGuard(this IServiceCollection services, ActiveDirectoryMcpOptions options, GuardOptions guard)
+    public static GuardPolicy AddGuard(this IServiceCollection services, ActiveDirectoryMcpOptions options, GuardOptions guard)
     {
         var policy = new GuardPolicy(guard);
         services.AddSingleton(policy);
@@ -52,26 +53,23 @@ public static class GuardSetup
         return policy;
     }
 
-    /// <summary>Removes the registration of <typeparamref name="T"/> and returns a factory for one shared instance of the original.</summary>
+    /// <summary>
+    /// Moves the registration of <typeparamref name="T"/> to a keyed registration and returns a resolver for it. The container still creates
+    /// and disposes the original (the PowerShell runspace executor is IDisposable).
+    /// </summary>
     private static Func<IServiceProvider, T> Take<T>(IServiceCollection services)
         where T : class
     {
-        var descriptor = services.Last(d => d.ServiceType == typeof(T));
+        var key = "guard-inner:" + typeof(T).FullName;
+        var descriptor = services.Last(d => d.ServiceType == typeof(T) && !d.IsKeyedService);
         services.Remove(descriptor);
-        T? instance = null;
-        var gate = new object();
-        return sp =>
+        services.Add(descriptor switch
         {
-            lock (gate)
-            {
-                return instance ??= descriptor switch
-                {
-                    { ImplementationInstance: T i } => i,
-                    { ImplementationFactory: { } f } => (T)f(sp),
-                    { ImplementationType: { } t } => (T)ActivatorUtilities.CreateInstance(sp, t),
-                    _ => throw new InvalidOperationException($"Cannot decorate {typeof(T).Name}."),
-                };
-            }
-        };
+            { ImplementationInstance: { } i } => new ServiceDescriptor(typeof(T), key, i),
+            { ImplementationFactory: { } f } => new ServiceDescriptor(typeof(T), key, (sp, _) => f(sp), descriptor.Lifetime),
+            { ImplementationType: { } t } => new ServiceDescriptor(typeof(T), key, t, descriptor.Lifetime),
+            _ => throw new InvalidOperationException($"Cannot decorate {typeof(T).Name}."),
+        });
+        return sp => sp.GetRequiredKeyedService<T>(key);
     }
 }

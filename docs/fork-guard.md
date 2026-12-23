@@ -19,22 +19,34 @@ The guard decorates the four write paths that upstream registers through depende
 | `IGpoFiles` | Security settings, audit policy and preferences in SYSVOL | The GPO and where it is linked |
 | `ICaAdministration` | CA settings, approvals, revocation, CRLs | Refused while `ProtectCa` is on |
 
-A write the guard does not know how to check is refused.
+A write the guard does not know how to check is refused: only cmdlets that change the object named by `-Identity` are checked by that
+object, every other write cmdlet needs its own rule. Containers and link targets given by the caller (`-Path`, `-TargetPath`, `-Target`)
+are first resolved to the distinguished name as Active Directory spells it, so escaping or a GUID cannot hide a Tier-0 location. Every read
+the guard needs fails closed: when it cannot be done, the write is refused.
 
 Tier-0 means: `adminCount=1`; the well-known privileged groups (Domain Admins, Domain Controllers, Schema Admins, Enterprise Admins,
-Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Administrators, Account/Server/Print/Backup Operators, Cryptographic Operators)
-and their nested members in the same domain; groups listed in `ProtectedGroups` (default `DnsAdmins`); krbtgt; objects whose primary group is a
-domain controller or privileged group; the Domain Controllers OU; AdminSDHolder; the domain root; the configuration and schema partitions; the
-Default Domain Policy and Default Domain Controllers Policy; and every GPO linked to the domain root, the Domain Controllers OU or a site.
-A change to a Group Policy container object is judged as a change to its GPO.
+Read-only and Enterprise Read-only Domain Controllers, Cloneable Domain Controllers, Key Admins, Enterprise Key Admins, Administrators,
+Account/Server/Print/Backup Operators, Cryptographic Operators) and their nested members in the same domain; groups listed in
+`ProtectedGroups` (default `DnsAdmins`); krbtgt and the built-in Administrator (RID 500); objects whose primary group is one of these groups;
+the Domain Controllers OU; `CN=System` (with AdminSDHolder) except the Password Settings Container; `CN=Builtin`; the domain root; the
+configuration and schema partitions; the Default Domain Policy and Default Domain Controllers Policy; and every GPO linked to the domain root,
+the Domain Controllers OU, a site, or an OU that contains an object listed in `ProtectedObjects`. A change to a Group Policy container object
+is judged as a change to its GPO.
+
+Moving, renaming or deleting a container is refused when an object with `adminCount=1`, a domain controller account or an object listed in
+`ProtectedObjects` lies below it. An ACL change on an ancestor of a `ProtectedObjects` entry is refused, because it is inherited.
 
 DNS: records in zones listed in `ProtectedDnsZones` (default `_msdcs.*`) are not changed, and the zone of an Active Directory domain (a
-crossRef `dnsRoot` in the forest) is never removed. Other zones, such as lab or reverse zones, can be removed, so that the rollback of a
+crossRef `dnsRoot` in the forest) is never removed. In a domain zone, the records the DC locator depends on are not changed: the zone apex
+(`@`), names starting with an underscore (`_ldap._tcp`, `_kerberos._tcp`, `_sites`), `DomainDnsZones`, `ForestDnsZones`, and the host
+records of domain controllers. Other zones, such as lab or reverse zones, can be removed, so that the rollback of a
 zone the server created works.
 
 ## Configuration
 
-Only in `appsettings.json` next to the exe or in `%APPDATA%\ActiveDirectoryMCP\config.json`. `ADMCP__*` environment variables and tool
+Only in `%APPDATA%\ActiveDirectoryMCP\config.json` or in `appsettings.json` next to the exe. The Guard section is taken whole from one
+file: config.json when it has a Guard section, otherwise appsettings.json (layered files would merge lists such as `WriteScope` by index).
+Without any Guard section the guard is on with the defaults below, in ReadWrite mode. `ADMCP__*` environment variables and tool
 parameters cannot change it, so an MCP client configuration cannot switch the guard off. It is active only in `ReadWrite` mode.
 
 ```json
@@ -60,7 +72,8 @@ An empty `WriteScope` means no OU restriction. Every refusal comes back as an ac
 
 - `dryRun` does not write, so it does not reach the guard: a dry run can succeed and the real run be refused.
 - Nested membership is resolved in the target's domain only (LDAP_MATCHING_RULE_IN_CHAIN). Membership in Enterprise or Schema Admins through
-  another domain of the forest is caught only through `adminCount`.
+  another domain of the forest is caught only through `adminCount`. GPO links are read in the GPO's domain and in the sites, not in other
+  domains of the forest.
 - `adminCount` is set by SDProp, by default every 60 minutes; a freshly added admin is caught by the membership check instead.
 - The guard reads the target before the write. A change by another tool between that read and the write is not seen.
 

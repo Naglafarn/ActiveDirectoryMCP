@@ -20,8 +20,8 @@ public sealed record GuardDenial(string Reason);
 /// </summary>
 public sealed class GuardPolicy
 {
-    /// <summary>RIDs of domain groups whose members are Tier-0 (Domain Admins, Domain Controllers, Schema Admins, Enterprise Admins, Read-only DCs, Key Admins, Enterprise Key Admins).</summary>
-    public static readonly IReadOnlySet<int> Tier0DomainRids = new HashSet<int> { 512, 516, 518, 519, 521, 526, 527 };
+    /// <summary>RIDs of domain groups whose members are Tier-0 (Enterprise Read-only DCs, Domain Admins, Domain Controllers, Schema Admins, Enterprise Admins, Read-only DCs, Cloneable DCs, Key Admins, Enterprise Key Admins).</summary>
+    public static readonly IReadOnlySet<int> Tier0DomainRids = new HashSet<int> { 498, 512, 516, 518, 519, 521, 522, 526, 527 };
 
     /// <summary>Builtin groups whose members are Tier-0 (Administrators, Account/Server/Print/Backup Operators, Cryptographic Operators).</summary>
     public static readonly IReadOnlySet<string> Tier0BuiltinSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -41,10 +41,12 @@ public sealed class GuardPolicy
     private readonly List<string[]> _protectedDns;
     private readonly HashSet<Guid> _protectedGuids = [];
     private readonly HashSet<string> _protectedNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _protectedGroups;
 
     public GuardPolicy(GuardOptions options)
     {
         _options = options;
+        _protectedGroups = new HashSet<string>(options.ProtectedGroups.Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim()), StringComparer.OrdinalIgnoreCase);
         _scope = options.WriteScope.Where(s => !string.IsNullOrWhiteSpace(s)).Select(Rdns).ToList();
         _protectedDns = [];
         foreach (var entry in options.ProtectedObjects.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()))
@@ -129,7 +131,7 @@ public sealed class GuardPolicy
                 return new GuardDenial($"{action} refused by the guard: {targetDn} is the domain root, links there apply to Tier-0.");
             }
 
-            if (Tier0ContainerReason(targetDn) is { } why)
+            if ((Tier0ContainerReason(targetDn) ?? ProtectedBelowReason(targetDn)) is { } why)
             {
                 return new GuardDenial($"{action} refused by the guard: {targetDn} is a Tier-0 location ({why}).");
             }
@@ -160,7 +162,7 @@ public sealed class GuardPolicy
 
             foreach (var link in linkedTo)
             {
-                if (IsDomainRoot(link) || Tier0ContainerReason(link) is not null || IsInConfiguration(link))
+                if (IsDomainRoot(link) || Tier0ContainerReason(link) is not null || ProtectedBelowReason(link) is not null || IsInConfiguration(link))
                 {
                     return new GuardDenial($"{action} refused by the guard: GPO {{{gpo}}} is linked to {link} and so applies to Tier-0.");
                 }
@@ -196,10 +198,12 @@ public sealed class GuardPolicy
             return null;
         }
 
-        if (zone is null)
+        if (string.IsNullOrWhiteSpace(zone))
         {
-            return removesZone ? new GuardDenial($"{action} refused by the guard: the zone to remove is unknown.") : null;
+            return new GuardDenial($"{action} refused by the guard: the DNS zone is unknown.");
         }
+
+        zone = zone.Trim();
 
         if (IsProtectedZone(zone))
         {
@@ -212,6 +216,47 @@ public sealed class GuardPolicy
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Checks a record write (add or remove) at <paramref name="name"/> in <paramref name="zone"/>. Besides the zone rules, in the zone of an
+    /// Active Directory domain the records that domain controllers and the DC locator depend on are refused: the zone apex (@), names that start
+    /// with an underscore (SRV locator records such as _ldap._tcp), DomainDnsZones and ForestDnsZones, and the host records of domain controllers
+    /// (<paramref name="isDomainControllerName"/>, read by the caller).
+    /// </summary>
+    public GuardDenial? CheckDnsRecord(string? zone, string? name, bool isDomainZone, bool isDomainControllerName, string action)
+    {
+        var zoneDenial = CheckDnsZone(zone, removesZone: false, action);
+        if (zoneDenial is not null || !Active || !_options.ProtectTier0 || !isDomainZone)
+        {
+            return zoneDenial;
+        }
+
+        var relative = RelativeDnsName(zone!, name);
+        var firstLabel = relative.Split('.')[0];
+        if (relative == "@" || relative.Length == 0 || relative.StartsWith('_') || relative.Contains("._", StringComparison.Ordinal)
+            || firstLabel.Equals("DomainDnsZones", StringComparison.OrdinalIgnoreCase) || firstLabel.Equals("ForestDnsZones", StringComparison.OrdinalIgnoreCase)
+            || relative.EndsWith(".DomainDnsZones", StringComparison.OrdinalIgnoreCase) || relative.EndsWith(".ForestDnsZones", StringComparison.OrdinalIgnoreCase))
+        {
+            return new GuardDenial($"{action} refused by the guard: {relative} in {zone} is a record the domain controllers and the DC locator depend on.");
+        }
+
+        return isDomainControllerName
+            ? new GuardDenial($"{action} refused by the guard: {relative} in {zone} is the host record of a domain controller.")
+            : null;
+    }
+
+    /// <summary>The record name relative to <paramref name="zone"/>: "@" for the apex, without the zone suffix and trailing dot.</summary>
+    public static string RelativeDnsName(string zone, string? name)
+    {
+        var z = zone.TrimEnd('.');
+        var n = (name ?? "@").Trim().TrimEnd('.');
+        if (n.Length == 0 || n == "@" || n.Equals(z, StringComparison.OrdinalIgnoreCase))
+        {
+            return "@";
+        }
+
+        return n.EndsWith("." + z, StringComparison.OrdinalIgnoreCase) ? n[..^(z.Length + 1)] : n;
     }
 
     private bool IsProtectedZone(string zone)
@@ -238,7 +283,7 @@ public sealed class GuardPolicy
             return "listed in Guard:ProtectedObjects";
         }
 
-        if (target.SamAccountName is { } sam && (_protectedNames.Contains(sam) || _options.ProtectedGroups.Contains(sam, StringComparer.OrdinalIgnoreCase)))
+        if (target.SamAccountName is { } sam && (_protectedNames.Contains(sam) || _protectedGroups.Contains(sam)))
         {
             return "listed in the guard configuration";
         }
@@ -263,7 +308,12 @@ public sealed class GuardPolicy
             return "krbtgt account";
         }
 
-        if (target.PrimaryGroupId is 516 or 521 or 512 or 518 or 519)
+        if (target.ObjectSid is { } s3 && s3.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) && s3.EndsWith("-500", StringComparison.Ordinal))
+        {
+            return "built-in Administrator account";
+        }
+
+        if (target.PrimaryGroupId is { } pgid && Tier0DomainRids.Contains((int)pgid))
         {
             return $"primary group RID {target.PrimaryGroupId}";
         }
@@ -300,7 +350,7 @@ public sealed class GuardPolicy
 
     /// <summary>Is <paramref name="name"/> one of the extra groups in <see cref="GuardOptions.ProtectedGroups"/>?</summary>
     public bool IsProtectedGroupName(string? name) =>
-        name is not null && _options.ProtectedGroups.Contains(name, StringComparer.OrdinalIgnoreCase);
+        name is not null && _protectedGroups.Contains(name);
 
     private string? Tier0ContainerReason(string dn)
     {
@@ -326,6 +376,19 @@ public sealed class GuardPolicy
             {
                 return "AdminSDHolder";
             }
+
+            if (depth == 1 && below.Equals("CN=Builtin", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Builtin container";
+            }
+        }
+
+        // CN=System holds domain-wide security objects (AdminSDHolder, policies, trusts, DPAPI keys). Group Policy containers are judged as their
+        // GPO before this is reached; the Password Settings Container stays writable for fine-grained password policies.
+        if (domainStart >= 1 && rdns[domainStart - 1].Equals("CN=System", StringComparison.OrdinalIgnoreCase)
+            && !(domainStart >= 2 && rdns[domainStart - 2].Equals("CN=Password Settings Container", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "System container";
         }
 
         foreach (var p in _protectedDns)
@@ -337,6 +400,16 @@ public sealed class GuardPolicy
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// A reason when an object listed in Guard:ProtectedObjects lies below <paramref name="dn"/>: links, moves, deletions and ACL changes on an
+    /// ancestor reach the protected object too.
+    /// </summary>
+    public string? ProtectedBelowReason(string dn)
+    {
+        var rdns = Rdns(dn);
+        return _protectedDns.Any(p => p.Length > rdns.Length && IsUnder(p, rdns)) ? "contains an object listed in Guard:ProtectedObjects" : null;
     }
 
     private GuardDenial? CheckPartition(string dn, string action) =>
@@ -460,7 +533,20 @@ public sealed class GuardPolicy
         static string Normalize(string rdn)
         {
             var eq = rdn.IndexOf('=');
-            return eq < 0 ? rdn.Trim() : rdn[..eq].Trim() + "=" + rdn[(eq + 1)..].Trim();
+            return eq < 0 ? TrimValue(rdn) : rdn[..eq].Trim() + "=" + TrimValue(rdn[(eq + 1)..]);
+        }
+
+        // Trailing spaces are dropped unless the last one is escaped ("\ "), which is part of the value.
+        static string TrimValue(string value)
+        {
+            var v = value.TrimStart();
+            var end = v.Length;
+            while (end > 0 && v[end - 1] == ' ' && !(end >= 2 && v[end - 2] == '\\'))
+            {
+                end--;
+            }
+
+            return v[..end];
         }
     }
 }

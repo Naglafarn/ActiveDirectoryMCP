@@ -136,6 +136,42 @@ public class GuardPolicyTests
     }
 
     [Fact]
+    public void Dns_records_the_dc_locator_depends_on_are_refused_in_domain_zones()
+    {
+        var p = Policy();
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "@", true, false, "Add-DnsServerResourceRecord"));
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "_ldap._tcp", true, false, "Remove-DnsServerResourceRecord"));
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "_kerberos._tcp.Default-First-Site-Name._sites", true, false, "Remove-DnsServerResourceRecord"));
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "DomainDnsZones.corp.example.", true, false, "Add-DnsServerResourceRecord"));
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "dc01", true, true, "Remove-DnsServerResourceRecord"));
+        Assert.Null(p.CheckDnsRecord("corp.example", "app01", true, false, "Add-DnsServerResourceRecord"));
+        Assert.Null(p.CheckDnsRecord("lab.test", "@", false, false, "Add-DnsServerResourceRecord"));
+        Assert.Equal("www", GuardPolicy.RelativeDnsName("corp.example", "www.corp.example."));
+        Assert.Equal("@", GuardPolicy.RelativeDnsName("corp.example", "corp.example"));
+    }
+
+    [Fact]
+    public void Review_findings_policy()
+    {
+        var p = Policy(o => o.ProtectedObjects = [$"OU=Tier0Servers,OU=IT,{Domain}"]);
+        // Linking to an ancestor of a protected OU, or changing a GPO linked there, reaches the protected objects.
+        Assert.NotNull(p.CheckLinkTarget($"OU=IT,{Domain}", "New-GPLink"));
+        Assert.NotNull(p.CheckGpo(Guid.NewGuid(), [$"OU=IT,{Domain}"], "Set-GPRegistryValue"));
+        Assert.Null(p.CheckLinkTarget($"OU=Sales,{Domain}", "New-GPLink"));
+        // CN=System and CN=Builtin are Tier-0 locations; the Password Settings Container stays writable.
+        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=MicrosoftDNS,CN=System,{Domain}"), "Set-ADObject"));
+        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Users,CN=Builtin,{Domain}"), "Set-ADObject"));
+        Assert.Null(p.CheckContainer($"CN=Password Settings Container,CN=System,{Domain}", "New-ADFineGrainedPasswordPolicy"));
+        // Built-in Administrator by SID, primary groups from the full RID list.
+        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Renamed,CN=Users,{Domain}", ObjectSid: "S-1-5-21-1-2-3-500"), "Set-ADUser"));
+        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Svc,OU=Sales,{Domain}", PrimaryGroupId: 527), "Set-ADUser"));
+        // A DNS write without a zone fails closed.
+        Assert.NotNull(p.CheckDnsZone(null, false, "Add-DnsServerResourceRecord"));
+        // An escaped trailing space is part of the RDN value.
+        Assert.Equal(@"OU=x\ ", GuardPolicy.Rdns(@"OU=x\ ,DC=corp")[0]);
+    }
+
+    [Fact]
     public void Disabled_guard_allows_everything()
     {
         var policy = Policy(o => o.Enabled = false);
@@ -206,6 +242,58 @@ public class GuardedExecutorTests
         var testZone = AdCommand.Create(AdCmdlets.RemoveDnsServerZone).With("Name", "e2e.test").With("ComputerName", "dc1").Switch("Force").Writes();
         await guarded.InvokeAsync(testZone, TestContext.Current.CancellationToken);
         Assert.Contains(testZone, inner.Commands);
+    }
+
+    [Fact]
+    public async Task Move_uses_the_canonical_destination_and_checks_the_subtree()
+    {
+        var (guarded, inner) = Create();
+        var ou = Guid.NewGuid().ToString();
+        inner.Handler = c => c.Name switch
+        {
+            // The destination given with escapes resolves to the Domain Controllers OU.
+            AdCmdlets.GetADObject when (c.GetParameter("Identity") as string) == @"OU=Domain\20Controllers," + Domain => [Object($"OU=Domain Controllers,{Domain}")],
+            AdCmdlets.GetADObject when (c.GetParameter("Identity") as string) == ou => [Object($"OU=Sales,{Domain}")],
+            AdCmdlets.GetADObject when c.GetParameter("SearchBase") as string == $"OU=Sales,{Domain}" && c.GetParameter("Identity") is null
+                && (c.GetParameter("LDAPFilter") as string)?.Contains("adminCount=1") == true => [],
+            _ => [],
+        };
+        var move = AdCommand.Create(AdCmdlets.MoveADObject).With("Identity", ou).With("TargetPath", @"OU=Domain\20Controllers," + Domain).Writes();
+        var ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(move, TestContext.Current.CancellationToken));
+        Assert.Contains("Domain Controllers OU", ex.Message);
+
+        inner.Handler = c => c.Name switch
+        {
+            AdCmdlets.GetADObject when (c.GetParameter("Identity") as string) == ou => [Object($"OU=Sales,{Domain}")],
+            AdCmdlets.GetADObject when (c.GetParameter("LDAPFilter") as string)?.Contains("adminCount=1") == true => [Object($"CN=Admin,OU=Sales,{Domain}", adminCount: 1)],
+            _ => [],
+        };
+        var delete = AdCommand.Create(AdCmdlets.RemoveADObject).With("Identity", ou).Switch("Recursive").Writes();
+        ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(delete, TestContext.Current.CancellationToken));
+        Assert.Contains("contains the Tier-0 object", ex.Message);
+        Assert.DoesNotContain(delete, inner.Commands);
+    }
+
+    [Fact]
+    public async Task Restore_of_a_deleted_gpo_container_is_judged_as_its_gpo()
+    {
+        var (guarded, inner) = Create();
+        var gpo = Guid.NewGuid();
+        inner.Handler = c => c.Name switch
+        {
+            AdCmdlets.GetADRootDSE => [new AdRecord { ["configurationNamingContext"] = $"CN=Configuration,{Domain}" }],
+            AdCmdlets.GetADObject when c.GetParameter("Identity") is not null => [new AdRecord
+            {
+                ["distinguishedName"] = $"CN={{{gpo}}}\0ADEL:x,CN=Deleted Objects,{Domain}",
+                ["objectGUID"] = Guid.NewGuid(),
+                ["lastKnownParent"] = $"CN=Policies,CN=System,{Domain}",
+                ["msDS-LastKnownRDN"] = "{" + gpo + "}",
+            }],
+            _ => [],
+        };
+        var restore = AdCommand.Create(AdCmdlets.RestoreADObject).With("Identity", Guid.NewGuid().ToString()).Writes();
+        await guarded.InvokeAsync(restore, TestContext.Current.CancellationToken);
+        Assert.Contains(restore, inner.Commands);
     }
 
     [Fact]
