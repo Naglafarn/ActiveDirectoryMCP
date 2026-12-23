@@ -173,6 +173,18 @@ public class GuardedExecutorTests
     }
 
     [Fact]
+    public async Task Write_cmdlet_without_the_write_mark_is_still_checked()
+    {
+        var (guarded, inner) = Create();
+        inner.Handler = c => c.Name == AdCmdlets.GetADObject && c.GetParameter("Identity") is not null ? [Object($"CN=Admin,OU=Admins,{Domain}", adminCount: 1)] : [];
+        var unmarked = AdCommand.Create(AdCmdlets.SetADObject).With("Identity", Guid.NewGuid().ToString());
+        Assert.True(unmarked.IsReadOnly);
+        var ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(unmarked, TestContext.Current.CancellationToken));
+        Assert.Contains(GuardDenied.Marker, ex.Message);
+        Assert.DoesNotContain(unmarked, inner.Commands);
+    }
+
+    [Fact]
     public async Task Write_to_ordinary_user_reaches_the_executor()
     {
         var (guarded, inner) = Create();

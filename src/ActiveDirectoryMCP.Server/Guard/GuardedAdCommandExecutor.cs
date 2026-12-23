@@ -45,7 +45,7 @@ public sealed class GuardedAdCommandExecutor : IAdCommandExecutor
     /// <summary>Throws an access-denied <see cref="AdCommandException"/> when the guard refuses <paramref name="command"/>.</summary>
     public async Task CheckAsync(AdCommand command, CancellationToken ct)
     {
-        if (command.IsReadOnly || !_policy.Active)
+        if (!_policy.Active || IsRead(command))
         {
             return;
         }
@@ -56,6 +56,13 @@ public sealed class GuardedAdCommandExecutor : IAdCommandExecutor
             throw GuardDenied.Create(command.Name, denial.Reason);
         }
     }
+
+    /// <summary>
+    /// A command passes unchecked only when it is not marked as a write and its cmdlet is a Get- cmdlet. A write cmdlet that a future upstream
+    /// change forgets to mark with <see cref="AdCommand.Writes"/> is still checked, instead of slipping past the guard.
+    /// </summary>
+    internal static bool IsRead(AdCommand command) =>
+        command.IsReadOnly && command.Name.StartsWith("Get-", StringComparison.OrdinalIgnoreCase);
 
     private async Task<GuardDenial?> DecideAsync(AdCommand c, CancellationToken ct)
     {
