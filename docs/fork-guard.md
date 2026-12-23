@@ -59,3 +59,16 @@ An empty `WriteScope` means no OU restriction. Every refusal comes back as an ac
   another domain of the forest is caught only through `adminCount`.
 - `adminCount` is set by SDProp, by default every 60 minutes; a freshly added admin is caught by the membership check instead.
 - The guard reads the target before the write. A change by another tool between that read and the write is not seen.
+
+## Lab test
+
+`tests/lab/Invoke-GuardTest.ps1` checks the guard end to end against a lab domain. It copies the published server to a work folder, writes a
+guard configuration with `WriteScope = OU=<OuName>,<domain>` next to the copy, and probes allowed and refused writes. Run it as a lab Domain
+Admin, so that a refusal can only come from the guard; every refusal must carry the text "refused by the guard". A write that should have been
+refused but went through is rolled back at once and reported as FAIL.
+
+```powershell
+.\tests\lab\Invoke-GuardTest.ps1 -ServerExe C:\ADMCP\server\ActiveDirectoryMCP.exe -LabDomain corp.example -OuName Lab
+```
+
+Zone removal is covered by the unit tests only, because a failing guard would remove a real zone.
