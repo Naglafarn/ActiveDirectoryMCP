@@ -32,6 +32,12 @@ public sealed class GuardedSecurityDescriptorAccess(ISecurityDescriptorAccess in
                     ?? (policy.Options.ProtectTier0 && policy.ProtectedBelowReason(target.DistinguishedName) is { } below
                         ? new GuardDenial($"{action} refused by the guard: {target.DistinguishedName} {below}.")
                         : null);
+                if (denial is null && policy.Options.ProtectTier0
+                    && await inspector.Tier0BelowAsync(target.DistinguishedName, server, cancellationToken, domainControllersOnly: true).ConfigureAwait(false) is { } tier0
+                    && !string.Equals(tier0, target.DistinguishedName, StringComparison.OrdinalIgnoreCase))
+                {
+                    denial = new GuardDenial($"{action} refused by the guard: {target.DistinguishedName} contains the domain controller {tier0}, which inherits the change.");
+                }
             }
 
             if (denial is not null)

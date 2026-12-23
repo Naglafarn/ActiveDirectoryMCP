@@ -220,7 +220,8 @@ public sealed class GuardedAdCommandExecutor : IAdCommandExecutor
         var isDomainZone = await _inspector.IsDomainZoneAsync(zone, dnsServer, ct).ConfigureAwait(false);
         var relative = GuardPolicy.RelativeDnsName(zone, name);
         var isDc = isDomainZone && relative != "@" && !relative.Contains('_', StringComparison.Ordinal)
-            && await _inspector.IsDomainControllerHostAsync($"{relative}.{zone.TrimEnd('.')}", zone, dnsServer, ct).ConfigureAwait(false);
+            // The zone of a domain is the domain's DNS name: AD is asked there, not on the DNS server (which need not be a DC).
+            && await _inspector.IsDomainControllerHostAsync($"{relative}.{zone.TrimEnd('.')}", zone, zone.TrimEnd('.'), ct).ConfigureAwait(false);
         return _policy.CheckDnsRecord(zone, name, isDomainZone, isDc, c.Name);
     }
 

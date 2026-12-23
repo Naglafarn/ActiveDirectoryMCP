@@ -11,6 +11,10 @@ namespace ActiveDirectoryMCP.Server.Guard;
 /// </summary>
 public sealed class GuardInspector
 {
+    /// <summary>adminCount=1, or a primary group from <see cref="GuardPolicy.Tier0DomainRids"/>.</summary>
+    private static readonly string Tier0BelowFilter =
+        "(|(adminCount=1)" + string.Concat(GuardPolicy.Tier0DomainRids.Order().Select(r => $"(primaryGroupID={r})")) + ")";
+
     private static readonly string[] ObjectProperties = ["distinguishedName", "objectGUID", "sAMAccountName", "objectSid", "adminCount", "primaryGroupID"];
 
     private readonly IAdCommandExecutor _inner;
@@ -44,7 +48,7 @@ public sealed class GuardInspector
         {
             // A deleted object's DN is in Deleted Objects. Its last known RDN keeps a Group Policy container recognizable as its GPO.
             var rdn = record.GetString("msDS-LastKnownRDN") is { Length: > 0 } last ? last : "restored";
-            dn = $"CN={rdn.Replace(",", "\\,", StringComparison.Ordinal)},{parent}";
+            dn = $"CN={rdn.Replace(",", "\\,", StringComparison.Ordinal).Replace(";", "\\;", StringComparison.Ordinal)},{parent}";
         }
 
         var groups = deleted ? [] : await Tier0GroupsAsync(record.GetString("distinguishedName") ?? dn, server, ct).ConfigureAwait(false);
@@ -60,7 +64,7 @@ public sealed class GuardInspector
 
     /// <summary>
     /// The distinguished name as Active Directory spells it, for a container given by the caller (DN in any escaping, or objectGUID), so the
-    /// policy compares canonical names. Null when the value is empty; the value itself when the object cannot be read (the cmdlet then fails too).
+    /// policy compares canonical names. Null when the value is empty or the object cannot be found: the caller refuses (fail closed).
     /// </summary>
     public async Task<string?> CanonicalDnAsync(object? value, string? server, CancellationToken ct)
     {
@@ -78,20 +82,23 @@ public sealed class GuardInspector
         try
         {
             var read = AdCommand.Create(AdCmdlets.GetADObject).With("Identity", text.Trim()).With("Server", server);
-            var record = (await _inner.InvokeAsync(read, ct).ConfigureAwait(false)).FirstOrDefault();
-            return record?.GetString("distinguishedName") ?? text.Trim();
+            return (await _inner.InvokeAsync(read, ct).ConfigureAwait(false)).FirstOrDefault()?.GetString("distinguishedName");
         }
         catch (AdCommandException ex) when (ex.Kind == AdErrorKind.NotFound)
         {
-            return text.Trim();
+            return null;
         }
     }
 
-    /// <summary>The first Tier-0 object below <paramref name="dn"/> (adminCount=1 or a domain controller account), or null.</summary>
-    public async Task<string?> Tier0BelowAsync(string dn, string? server, CancellationToken ct)
+    /// <summary>The first Tier-0 object below <paramref name="dn"/> (adminCount=1 or a Tier-0 primary group such as domain controllers), or null.</summary>
+    /// <remarks>
+    /// With <paramref name="domainControllersOnly"/> only domain controller accounts count: objects with adminCount=1 have inheritance turned off
+    /// by SDProp, so an ACL change on their parent does not reach them.
+    /// </remarks>
+    public async Task<string?> Tier0BelowAsync(string dn, string? server, CancellationToken ct, bool domainControllersOnly = false)
     {
         var search = AdCommand.Create(AdCmdlets.GetADObject).With("SearchBase", dn).With("SearchScope", "Subtree").With("Server", server)
-            .With("LDAPFilter", "(|(adminCount=1)(primaryGroupID=516)(primaryGroupID=521))").With("ResultSetSize", 1);
+            .With("LDAPFilter", domainControllersOnly ? "(|(primaryGroupID=516)(primaryGroupID=521))" : Tier0BelowFilter).With("ResultSetSize", 1);
         return (await _inner.InvokeAsync(search, ct).ConfigureAwait(false)).Select(r => r.GetString("distinguishedName")).FirstOrDefault(d => d is not null);
     }
 
@@ -132,17 +139,33 @@ public sealed class GuardInspector
     /// True when <paramref name="zone"/> is the DNS name of a domain of the forest (a crossRef with that dnsRoot). When the configuration
     /// partition cannot be read, the zone counts as a domain zone, so the guard refuses rather than guesses.
     /// </summary>
+    /// <remarks>
+    /// Asked on the DNS server first (it is a DC for AD-integrated zones), then on the server's default domain controller when the DNS server
+    /// does not answer as a DC. When neither answers the zone counts as a domain zone (fail closed).
+    /// </remarks>
     public async Task<bool> IsDomainZoneAsync(string zone, string? server, CancellationToken ct)
     {
-        var configuration = await ConfigurationNcAsync(server, ct).ConfigureAwait(false);
-        if (configuration is null)
+        foreach (var candidate in server is null ? new string?[] { null } : [server, null])
         {
-            return true;
+            try
+            {
+                var configuration = await ConfigurationNcAsync(candidate, ct).ConfigureAwait(false);
+                if (configuration is null)
+                {
+                    continue;
+                }
+
+                var filter = $"(&(objectClass=crossRef)(dnsRoot={LdapFilter.Escape(zone.TrimEnd('.'))}))";
+                var search = AdCommand.Create(AdCmdlets.GetADObject).With("LDAPFilter", filter).With("Server", candidate).With("SearchBase", "CN=Partitions," + configuration);
+                return (await _inner.InvokeAsync(search, ct).ConfigureAwait(false)).Count > 0;
+            }
+            catch (AdCommandException ex) when (ex.Kind != AdErrorKind.AccessDenied)
+            {
+                // Not a DC (or unreachable): try the next candidate.
+            }
         }
 
-        var filter = $"(&(objectClass=crossRef)(dnsRoot={LdapFilter.Escape(zone.TrimEnd('.'))}))";
-        var search = AdCommand.Create(AdCmdlets.GetADObject).With("LDAPFilter", filter).With("Server", server).With("SearchBase", "CN=Partitions," + configuration);
-        return (await _inner.InvokeAsync(search, ct).ConfigureAwait(false)).Count > 0;
+        return true;
     }
 
     /// <summary>True when <paramref name="fqdn"/> is the dNSHostName of a domain controller (primary group Domain Controllers or Read-only DCs) of the domain <paramref name="domainDnsName"/>.</summary>

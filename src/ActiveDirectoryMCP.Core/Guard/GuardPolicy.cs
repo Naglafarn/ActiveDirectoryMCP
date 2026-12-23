@@ -377,7 +377,8 @@ public sealed class GuardPolicy
                 return "AdminSDHolder";
             }
 
-            if (depth == 1 && below.Equals("CN=Builtin", StringComparison.OrdinalIgnoreCase))
+            // The Builtin container itself; its privileged groups are caught by their SIDs, the others (Remote Desktop Users ...) stay manageable.
+            if (depth == 1 && i == 0 && below.Equals("CN=Builtin", StringComparison.OrdinalIgnoreCase))
             {
                 return "Builtin container";
             }

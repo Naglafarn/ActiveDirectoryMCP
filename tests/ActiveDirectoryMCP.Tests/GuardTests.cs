@@ -160,7 +160,9 @@ public class GuardPolicyTests
         Assert.Null(p.CheckLinkTarget($"OU=Sales,{Domain}", "New-GPLink"));
         // CN=System and CN=Builtin are Tier-0 locations; the Password Settings Container stays writable.
         Assert.NotNull(p.CheckObject(new GuardTarget($"CN=MicrosoftDNS,CN=System,{Domain}"), "Set-ADObject"));
-        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Users,CN=Builtin,{Domain}"), "Set-ADObject"));
+        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Builtin,{Domain}"), "Set-ADObject"));
+        Assert.Null(p.CheckObject(new GuardTarget($"CN=Remote Desktop Users,CN=Builtin,{Domain}", ObjectSid: "S-1-5-32-555"), "Set-ADObject"));
+        Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Administrators,CN=Builtin,{Domain}", ObjectSid: "S-1-5-32-544"), "Set-ADObject"));
         Assert.Null(p.CheckContainer($"CN=Password Settings Container,CN=System,{Domain}", "New-ADFineGrainedPasswordPolicy"));
         // Built-in Administrator by SID, primary groups from the full RID list.
         Assert.NotNull(p.CheckObject(new GuardTarget($"CN=Renamed,CN=Users,{Domain}", ObjectSid: "S-1-5-21-1-2-3-500"), "Set-ADUser"));
@@ -294,6 +296,23 @@ public class GuardedExecutorTests
         var restore = AdCommand.Create(AdCmdlets.RestoreADObject).With("Identity", Guid.NewGuid().ToString()).Writes();
         await guarded.InvokeAsync(restore, TestContext.Current.CancellationToken);
         Assert.Contains(restore, inner.Commands);
+    }
+
+    [Fact]
+    public async Task Every_allowlisted_write_cmdlet_has_a_rule()
+    {
+        // Each cmdlet on the compile-time allowlist that is not a Get- cmdlet must reach a specific rule, never the "does not know" refusal.
+        var names = typeof(AdCmdlets).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string)).Select(f => (string)f.GetRawConstantValue()!)
+            .Where(n => AdCmdlets.IsAllowed(n) && !n.StartsWith("Get-", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert.NotEmpty(names);
+        var (guarded, _) = Create();
+        foreach (var name in names)
+        {
+            var command = AdCommand.Create(name).Writes();
+            var ex = await Record.ExceptionAsync(() => guarded.CheckAsync(command, TestContext.Current.CancellationToken));
+            Assert.False(ex?.Message.Contains("does not know how to check", StringComparison.Ordinal) == true, $"{name} has no guard rule");
+        }
     }
 
     [Fact]

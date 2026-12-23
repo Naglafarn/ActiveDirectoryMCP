@@ -28,13 +28,16 @@ Tier-0 means: `adminCount=1`; the well-known privileged groups (Domain Admins, D
 Read-only and Enterprise Read-only Domain Controllers, Cloneable Domain Controllers, Key Admins, Enterprise Key Admins, Administrators,
 Account/Server/Print/Backup Operators, Cryptographic Operators) and their nested members in the same domain; groups listed in
 `ProtectedGroups` (default `DnsAdmins`); krbtgt and the built-in Administrator (RID 500); objects whose primary group is one of these groups;
-the Domain Controllers OU; `CN=System` (with AdminSDHolder) except the Password Settings Container; `CN=Builtin`; the domain root; the
+the Domain Controllers OU; `CN=System` (with AdminSDHolder) except the Password Settings Container; the `CN=Builtin` container itself (its
+privileged groups by SID, the others such as Remote Desktop Users stay manageable); the domain root; the
 configuration and schema partitions; the Default Domain Policy and Default Domain Controllers Policy; and every GPO linked to the domain root,
 the Domain Controllers OU, a site, or an OU that contains an object listed in `ProtectedObjects`. A change to a Group Policy container object
 is judged as a change to its GPO.
 
-Moving, renaming or deleting a container is refused when an object with `adminCount=1`, a domain controller account or an object listed in
-`ProtectedObjects` lies below it. An ACL change on an ancestor of a `ProtectedObjects` entry is refused, because it is inherited.
+Moving, renaming or deleting a container is refused when an object with `adminCount=1`, an account whose primary group is a Tier-0 group
+(domain controllers) or an object listed in `ProtectedObjects` lies below it. Orphaned `adminCount=1` accounts (former admins) therefore
+also block such a move or deletion until `adminCount` is cleared. An ACL change on a container is refused when a domain controller account
+or a `ProtectedObjects` entry lies below it, because they inherit it (`adminCount=1` objects do not: SDProp turns inheritance off).
 
 DNS: records in zones listed in `ProtectedDnsZones` (default `_msdcs.*`) are not changed, and the zone of an Active Directory domain (a
 crossRef `dnsRoot` in the forest) is never removed. In a domain zone, the records the DC locator depends on are not changed: the zone apex
@@ -46,7 +49,8 @@ zone the server created works.
 
 Only in `%APPDATA%\ActiveDirectoryMCP\config.json` or in `appsettings.json` next to the exe. The Guard section is taken whole from one
 file: config.json when it has a Guard section, otherwise appsettings.json (layered files would merge lists such as `WriteScope` by index).
-Without any Guard section the guard is on with the defaults below, in ReadWrite mode. `ADMCP__*` environment variables and tool
+A Guard section in config.json does not inherit keys from appsettings.json: missing keys take the defaults. Without any Guard section the
+guard is on with the defaults below, in ReadWrite mode. `ADMCP__*` environment variables and tool
 parameters cannot change it, so an MCP client configuration cannot switch the guard off. It is active only in `ReadWrite` mode.
 
 ```json
