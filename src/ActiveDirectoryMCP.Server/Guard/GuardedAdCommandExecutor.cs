@@ -159,7 +159,13 @@ public sealed class GuardedAdCommandExecutor : IAdCommandExecutor
 
             case AdCmdlets.RestoreADObject:
                 {
-                    var to = c.GetParameter("TargetPath") is { } rawTo ? await _inspector.CanonicalDnAsync(rawTo, server, ct).ConfigureAwait(false) : null;
+                    var rawTo = c.GetParameter("TargetPath");
+                    var to = rawTo is null ? null : await _inspector.CanonicalDnAsync(rawTo, server, ct).ConfigureAwait(false);
+                    if (rawTo is not null && to is null)
+                    {
+                        return new GuardDenial($"{action} refused by the guard: the destination is unknown.");
+                    }
+
                     if (to is not null && _policy.CheckContainer(to, action) is { } container)
                     {
                         return container;

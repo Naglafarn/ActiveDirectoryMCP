@@ -299,6 +299,18 @@ public class GuardedExecutorTests
     }
 
     [Fact]
+    public async Task Restore_to_an_unknown_target_path_is_refused()
+    {
+        var (guarded, inner) = Create();
+        inner.Handler = c => c.GetParameter("Identity") is string id && id.StartsWith("OU=Gone", StringComparison.Ordinal)
+            ? throw new AdCommandException(AdErrorKind.NotFound, c.Name, "not found")
+            : [];
+        var write = AdCommand.Create(AdCmdlets.RestoreADObject).With("Identity", Guid.NewGuid()).With("TargetPath", $"OU=Gone,{Domain}").Writes();
+        var ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(write, TestContext.Current.CancellationToken));
+        Assert.Contains("destination is unknown", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Every_allowlisted_write_cmdlet_has_a_rule()
     {
         // Each cmdlet on the compile-time allowlist that is not a Get- cmdlet must reach a specific rule, never the "does not know" refusal.
