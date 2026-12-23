@@ -90,7 +90,9 @@ public sealed class GuardedAdCommandExecutor : IAdCommandExecutor
                 return _policy.CheckCa(action);
 
             case AdCmdlets.AddDnsServerPrimaryZone:
-                return _policy.CheckDnsZone(c.GetParameter("Name") as string, removesZone: false, action);
+                // A reverse zone may be given by its network only; the zone name is derived from it.
+                return _policy.CheckDnsZone(
+                    c.GetParameter("Name") as string ?? GuardPolicy.ReverseZoneName(c.GetParameter("NetworkId") as string), removesZone: false, action);
             case AdCmdlets.RemoveDnsServerZone:
                 {
                     var zone = c.GetParameter("Name") as string;

@@ -41,9 +41,10 @@ or a `ProtectedObjects` entry lies below it, because they inherit it (`adminCoun
 
 DNS: records in zones listed in `ProtectedDnsZones` (default `_msdcs.*`) are not changed, and the zone of an Active Directory domain (a
 crossRef `dnsRoot` in the forest) is never removed. In a domain zone, the records the DC locator depends on are not changed: the zone apex
-(`@`), names starting with an underscore (`_ldap._tcp`, `_kerberos._tcp`, `_sites`), `DomainDnsZones`, `ForestDnsZones`, and the host
-records of domain controllers. Other zones, such as lab or reverse zones, can be removed, so that the rollback of a
-zone the server created works.
+(`@`), names with a label a domain controller registers (`_ldap`, `_kerberos`, `_kpasswd`, `_gc`, `_sites`, `_msdcs`, `DomainDnsZones`,
+`ForestDnsZones`), and the host records of domain controllers. An application's own SRV record (for example `_sip._tcp`) stays writable.
+Other zones, such as lab or reverse zones, can be created and removed, so that the rollback of a zone the server created works; a reverse
+zone given only by `-NetworkId` is checked under its derived `in-addr.arpa` name.
 
 ## Configuration
 

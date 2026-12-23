@@ -145,6 +145,11 @@ public class GuardPolicyTests
         Assert.NotNull(p.CheckDnsRecord("corp.example", "DomainDnsZones.corp.example.", true, false, "Add-DnsServerResourceRecord"));
         Assert.NotNull(p.CheckDnsRecord("corp.example", "dc01", true, true, "Remove-DnsServerResourceRecord"));
         Assert.Null(p.CheckDnsRecord("corp.example", "app01", true, false, "Add-DnsServerResourceRecord"));
+        Assert.Null(p.CheckDnsRecord("corp.example", "_sip._tcp", true, false, "Add-DnsServerResourceRecord"));
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "_ldap._tcp.pdc._msdcs", true, false, "Add-DnsServerResourceRecord"));
+        Assert.NotNull(p.CheckDnsRecord("corp.example", "gc._msdcs", true, false, "Add-DnsServerResourceRecord"));
+        Assert.Equal("200.18.198.in-addr.arpa", GuardPolicy.ReverseZoneName("198.18.200.0/24"));
+        Assert.Null(GuardPolicy.ReverseZoneName("fd00::/64"));
         Assert.Null(p.CheckDnsRecord("lab.test", "@", false, false, "Add-DnsServerResourceRecord"));
         Assert.Equal("www", GuardPolicy.RelativeDnsName("corp.example", "www.corp.example."));
         Assert.Equal("@", GuardPolicy.RelativeDnsName("corp.example", "corp.example"));
@@ -308,6 +313,14 @@ public class GuardedExecutorTests
         var write = AdCommand.Create(AdCmdlets.RestoreADObject).With("Identity", Guid.NewGuid()).With("TargetPath", $"OU=Gone,{Domain}").Writes();
         var ex = await Assert.ThrowsAsync<AdCommandException>(() => guarded.InvokeAsync(write, TestContext.Current.CancellationToken));
         Assert.Contains("destination is unknown", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Reverse_zone_given_by_network_id_is_allowed()
+    {
+        var (guarded, _) = Create();
+        var write = AdCommand.Create(AdCmdlets.AddDnsServerPrimaryZone).With("NetworkId", "198.18.200.0/24").With("ReplicationScope", "Domain").Writes();
+        await guarded.CheckAsync(write, TestContext.Current.CancellationToken);
     }
 
     [Fact]

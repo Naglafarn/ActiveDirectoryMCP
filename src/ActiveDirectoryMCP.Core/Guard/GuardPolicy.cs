@@ -233,10 +233,8 @@ public sealed class GuardPolicy
         }
 
         var relative = RelativeDnsName(zone!, name);
-        var firstLabel = relative.Split('.')[0];
-        if (relative == "@" || relative.Length == 0 || relative.StartsWith('_') || relative.Contains("._", StringComparison.Ordinal)
-            || firstLabel.Equals("DomainDnsZones", StringComparison.OrdinalIgnoreCase) || firstLabel.Equals("ForestDnsZones", StringComparison.OrdinalIgnoreCase)
-            || relative.EndsWith(".DomainDnsZones", StringComparison.OrdinalIgnoreCase) || relative.EndsWith(".ForestDnsZones", StringComparison.OrdinalIgnoreCase))
+        var labels = relative.Split('.');
+        if (relative == "@" || relative.Length == 0 || labels.Any(l => DcLocatorLabels.Contains(l)))
         {
             return new GuardDenial($"{action} refused by the guard: {relative} in {zone} is a record the domain controllers and the DC locator depend on.");
         }
@@ -244,6 +242,32 @@ public sealed class GuardPolicy
         return isDomainControllerName
             ? new GuardDenial($"{action} refused by the guard: {relative} in {zone} is the host record of a domain controller.")
             : null;
+    }
+
+    /// <summary>
+    /// Labels of the names a domain controller registers in its domain zone (netlogon.dns: _ldap, _kerberos, _kpasswd, _gc and the _sites,
+    /// _msdcs and DomainDnsZones/ForestDnsZones subtrees). Other underscore names, such as an application's own SRV record, stay writable.
+    /// </summary>
+    private static readonly HashSet<string> DcLocatorLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "_ldap", "_kerberos", "_kpasswd", "_gc", "_sites", "_msdcs", "DomainDnsZones", "ForestDnsZones",
+    };
+
+    /// <summary>
+    /// The reverse lookup zone name Add-DnsServerPrimaryZone -NetworkId creates for an IPv4 network ("10.1.2.0/24" -> "2.1.10.in-addr.arpa"),
+    /// or null when it cannot be derived (IPv6 or an unusual prefix).
+    /// </summary>
+    public static string? ReverseZoneName(string? networkId)
+    {
+        if (string.IsNullOrWhiteSpace(networkId) || networkId.Split('/') is not [var address, var prefixText]
+            || !int.TryParse(prefixText, out var prefix) || prefix is not (8 or 16 or 24)
+            || !System.Net.IPAddress.TryParse(address, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return null;
+        }
+
+        var octets = ip.GetAddressBytes().Take(prefix / 8).Reverse().Select(b => b.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return string.Join('.', octets) + ".in-addr.arpa";
     }
 
     /// <summary>The record name relative to <paramref name="zone"/>: "@" for the apex, without the zone suffix and trailing dot.</summary>
